@@ -85,5 +85,17 @@ mod tests {
         let small = Options { max_pixels: 1000, ..opts };
         assert_eq!(convert_rgba(&rgba, 64, 32, &small).unwrap_err(), Error::PixelLimit { pixels: 2048 });
         assert_eq!(convert(b"not an image", &small).unwrap_err(), Error::UnsupportedFormat);
+
+        // A JPEG whose header probes fine but that libjpeg rejects (no
+        // quantization table): the decoder's fault-free rejection is `Decode`,
+        // not `Internal`, even though libjpeg reports it by unwinding.
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0, 0xFF, 0xD9]);
+        assert_eq!(probe(&jpeg).unwrap().width, 8);
+        match convert(&jpeg, &opts).unwrap_err() {
+            Error::Decode(msg) => assert!(msg.starts_with("libjpeg fatal error: "), "{msg}"),
+            other => panic!("expected Error::Decode, got {other:?}"),
+        }
     }
 }

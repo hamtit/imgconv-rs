@@ -252,7 +252,8 @@ fn convert_animated_gif<B: AsRef<[u8]>>(input: B, info: &Info, opts: &Options) -
 }
 
 fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    // libjpeg reports fatal errors by unwinding.
+    // A panic here is a bug in a codec (libjpeg's fatal errors, which unwind,
+    // are already turned into `Error::Decode` by the JPEG decoder).
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(p) => {

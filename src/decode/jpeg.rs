@@ -79,10 +79,26 @@ fn needs_stream(target: Option<(u32, u32)>, w: usize, h: usize) -> Option<(u32, 
     target.filter(|&(tw, th)| (tw as usize) <= w && (th as usize) <= h && (tw as usize, th as usize) != (w, h))
 }
 
+/// Prefix of the message mozjpeg unwinds with when libjpeg reports a fatal error.
+const LIBJPEG_FATAL: &str = "libjpeg fatal error: ";
+
 /// Decode a JPEG, shrinking by `shrink` (1, 2, 4 or 8) in the DCT domain and
 /// then, when `target` is smaller than the result, row by row while decoding.
-/// libjpeg errors unwind; the caller wraps conversions in catch_unwind.
+///
+/// libjpeg reports fatal errors (a corrupt or unsupported file) by unwinding
+/// through mozjpeg; those become [`Error::Decode`]. Any other panic is passed
+/// on (the pipeline reports it as [`Error::Internal`]).
 pub fn decode(buf: &[u8], shrink: u32, target: Option<(u32, u32)>) -> Result<Decoded> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_unguarded(buf, shrink, target))) {
+        Ok(r) => r,
+        Err(p) => match p.downcast_ref::<String>() {
+            Some(msg) if msg.starts_with(LIBJPEG_FATAL) => Err(Error::Decode(msg.clone())),
+            _ => std::panic::resume_unwind(p),
+        },
+    }
+}
+
+fn decode_unguarded(buf: &[u8], shrink: u32, target: Option<(u32, u32)>) -> Result<Decoded> {
     let markers = [Marker::APP(1), Marker::APP(2), Marker::APP(14)];
     let mut dec = Decompress::with_markers(&markers).from_mem(buf)?;
     if shrink > 1 {
