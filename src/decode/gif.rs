@@ -91,21 +91,25 @@ impl<'a> GifFrames<'a> {
         let buffer = &frame.buffer[..];
         let (x0, y0, x1, y1) = clip(width, height, left, top, fw, fh);
         let stride = width as usize * 4;
-        if opaque_frame {
-            let copy_bytes = (x1 - x0) * 4;
-            for y in y0..y1 {
-                let s = ((y - top as usize) * fw as usize + (x0 - left as usize)) * 4;
-                let d = y * stride + x0 * 4;
-                self.canvas[d..d + copy_bytes].copy_from_slice(&buffer[s..s + copy_bytes]);
-            }
-        } else {
-            for y in y0..y1 {
-                let src_row = (y - top as usize) * fw as usize * 4;
-                for x in x0..x1 {
-                    let s = src_row + (x - left as usize) * 4;
-                    if buffer[s + 3] != 0 {
-                        let d = y * stride + x * 4;
-                        self.canvas[d..d + 4].copy_from_slice(&buffer[s..s + 4]);
+        if x0 < x1 {
+            if opaque_frame {
+                let copy_bytes = (x1 - x0) * 4;
+                for y in y0..y1 {
+                    let s = ((y - top as usize) * fw as usize + (x0 - left as usize)) * 4;
+                    let d = y * stride + x0 * 4;
+                    self.canvas[d..d + copy_bytes].copy_from_slice(&buffer[s..s + copy_bytes]);
+                }
+            } else {
+                let copy_bytes = (x1 - x0) * 4;
+                for y in y0..y1 {
+                    let s = ((y - top as usize) * fw as usize + (x0 - left as usize)) * 4;
+                    let d = y * stride + x0 * 4;
+                    let src_px = buffer[s..s + copy_bytes].as_chunks::<4>().0;
+                    let dst_px = self.canvas[d..d + copy_bytes].as_chunks_mut::<4>().0;
+                    for (&px, out) in src_px.iter().zip(dst_px) {
+                        if px[3] != 0 {
+                            *out = px;
+                        }
                     }
                 }
             }

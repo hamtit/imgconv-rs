@@ -135,31 +135,29 @@ fn transform_rows_in_place(img: &mut Image, mut f: impl FnMut(&[u8], &mut [u8]) 
 }
 
 /// Gray profile on decoded gray data (expanded to R=G=B by the decoders):
-/// map the gray channel through the profile into sRGB.
+/// map the gray channel through a 256-entry sRGB LUT in place.
 fn gray_to_srgb(img: &mut Image, profile: &ColorProfile) {
-    let (src_layout, dst_layout) =
-        if img.has_alpha() { (Layout::GrayAlpha, Layout::Rgba) } else { (Layout::Gray, Layout::Rgb) };
     let Ok(transform) =
-        profile.create_transform_8bit(src_layout, srgb_profile(), dst_layout, TransformOptions::default())
+        profile.create_transform_8bit(Layout::Gray, srgb_profile(), Layout::Rgb, TransformOptions::default())
     else {
         return;
     };
-    let c = img.channels as usize;
-    let stride = img.stride();
-    let mut gray = vec![0u8; img.width as usize * (c - 2)];
-    let mut out = vec![0u8; stride];
-    for (i, row) in img.data.chunks_exact_mut(stride).enumerate() {
-        // Gray (and alpha) samples of this row, then the converted row back in place.
-        for (g, p) in gray.chunks_exact_mut(c - 2).zip(row.chunks_exact(c)) {
-            g[0] = p[0];
-            if c == 4 {
-                g[1] = p[3];
-            }
+    let src: [u8; 256] = std::array::from_fn(|i| i as u8);
+    let mut lut_flat = [0u8; 256 * 3];
+    if transform.transform(&src, &mut lut_flat).is_err() {
+        return;
+    }
+    let lut = lut_flat.as_chunks::<3>().0;
+    if img.has_alpha() {
+        for p in img.data.as_chunks_mut::<4>().0 {
+            let rgb = lut[usize::from(p[0])];
+            p[0] = rgb[0];
+            p[1] = rgb[1];
+            p[2] = rgb[2];
         }
-        if transform.transform(&gray, &mut out).is_ok() {
-            row.copy_from_slice(&out);
-        } else if i == 0 {
-            return;
+    } else {
+        for p in img.data.as_chunks_mut::<3>().0 {
+            *p = lut[usize::from(p[0])];
         }
     }
 }
@@ -232,6 +230,26 @@ mod tests {
         to_srgb(&mut rgba, &icc);
         assert!((185..=191).contains(&rgba.data[0]));
         assert_eq!(rgba.data[3], 77);
+    }
+
+    #[test]
+    fn gray_lut_matches_gray_alpha_transform() {
+        for gamma in [1.0f32, 2.2] {
+            let icc = ColorProfile::new_gray_with_gamma(gamma).encode().unwrap();
+            let profile = ColorProfile::new_from_slice(&icc).unwrap();
+            let ga_transform = profile
+                .create_transform_8bit(Layout::GrayAlpha, srgb_profile(), Layout::Rgba, TransformOptions::default())
+                .unwrap();
+            for &alpha in &[0u8, 1, 77, 128, 255] {
+                let src: Vec<u8> = (0u8..=255).flat_map(|g| [g, alpha]).collect();
+                let mut expected = vec![0u8; 256 * 4];
+                ga_transform.transform(&src, &mut expected).unwrap();
+
+                let mut img = Image::new(256, 1, 4, (0u8..=255).flat_map(|g| [g, g, g, alpha]).collect());
+                to_srgb(&mut img, &icc);
+                assert_eq!(img.data, expected, "gamma={gamma} alpha={alpha}");
+            }
+        }
     }
 
     #[test]

@@ -25,13 +25,23 @@ impl Image {
 
     /// Drop an alpha channel that is fully opaque, so encoders can skip it.
     pub fn drop_opaque_alpha(&mut self) {
-        if self.channels != 4 || !self.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+        if self.channels != 4 || !is_opaque_rgba(&self.data) {
             return;
         }
         let pixels = self.width as usize * self.height as usize;
-        for i in 0..pixels {
+        let blocks = pixels / 4;
+        for b in 0..blocks {
+            let s = b * 16;
+            let d = b * 12;
+            let src: [u8; 16] = self.data[s..s + 16].try_into().unwrap();
+            let packed: [u8; 12] =
+                [src[0], src[1], src[2], src[4], src[5], src[6], src[8], src[9], src[10], src[12], src[13], src[14]];
+            self.data[d..d + 12].copy_from_slice(&packed);
+        }
+        for i in (blocks * 4)..pixels {
             let (s, d) = (i * 4, i * 3);
-            self.data.copy_within(s..s + 3, d);
+            let px = [self.data[s], self.data[s + 1], self.data[s + 2]];
+            self.data[d..d + 3].copy_from_slice(&px);
         }
         self.data.truncate(pixels * 3);
         self.channels = 3;
@@ -46,11 +56,7 @@ impl Image {
         if self.channels == 4 {
             return self.data.clone();
         }
-        let mut out = Vec::with_capacity(self.width as usize * self.height as usize * 4);
-        for p in self.data.as_chunks::<3>().0 {
-            out.extend_from_slice(&[p[0], p[1], p[2], 255]);
-        }
-        out
+        rgb_to_rgba_vec(&self.data)
     }
 }
 
@@ -75,32 +81,71 @@ impl ImageView<'_> {
 
     /// True when the view has alpha and every alpha value is 255.
     pub fn is_opaque(&self) -> bool {
-        self.channels == 4 && self.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+        self.channels == 4 && is_opaque_rgba(self.data)
     }
 
     /// RGB copy of an RGBA view, without the alpha channel.
     pub fn to_rgb(&self) -> Image {
-        let mut out = Vec::with_capacity(self.width as usize * self.height as usize * 3);
-        for p in self.data.as_chunks::<4>().0 {
-            out.extend_from_slice(&p[..3]);
-        }
-        Image::new(self.width, self.height, 3, out)
+        Image::new(self.width, self.height, 3, rgba_to_rgb_vec(self.data))
     }
+}
+
+pub(crate) fn is_opaque_rgba(data: &[u8]) -> bool {
+    let (blocks, rest) = data.as_chunks::<64>();
+    for b in blocks {
+        let mut acc = 0xffu8;
+        for i in 0..16 {
+            acc &= b[i * 4 + 3];
+        }
+        if acc != 255 {
+            return false;
+        }
+    }
+    rest.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+}
+
+pub(crate) fn rgba_to_rgb_vec(rgba: &[u8]) -> Vec<u8> {
+    let pixels = rgba.len() / 4;
+    let mut out = vec![0u8; pixels * 3];
+    for (p, dst) in rgba.as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<3>().0) {
+        *dst = [p[0], p[1], p[2]];
+    }
+    out
+}
+
+pub(crate) fn rgb_to_rgba_vec(rgb: &[u8]) -> Vec<u8> {
+    let pixels = rgb.len() / 3;
+    let mut out = vec![0u8; pixels * 4];
+    for (p, dst) in rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<4>().0) {
+        *dst = [p[0], p[1], p[2], 255];
+    }
+    out
 }
 
 /// Expand gray / gray+alpha samples to RGB / RGBA.
 pub fn expand_gray(src: &[u8], has_alpha: bool) -> Vec<u8> {
     if has_alpha {
-        let mut out = Vec::with_capacity(src.len() * 2);
-        for p in src.as_chunks::<2>().0 {
-            out.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+        let mut out = vec![0u8; (src.len() / 2) * 4];
+        for (p, dst) in src.as_chunks::<2>().0.iter().zip(out.as_chunks_mut::<4>().0) {
+            *dst = [p[0], p[0], p[0], p[1]];
         }
         out
     } else {
-        let mut out = Vec::with_capacity(src.len() * 3);
-        for &g in src {
-            out.extend_from_slice(&[g, g, g]);
+        let mut out = vec![0u8; src.len() * 3];
+        for (&g, dst) in src.iter().zip(out.as_chunks_mut::<3>().0) {
+            *dst = [g, g, g];
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_gray_drops_incomplete_alpha_pair() {
+        assert_eq!(expand_gray(&[10, 200, 30], true), vec![10, 10, 10, 200]);
+        assert_eq!(expand_gray(&[10, 20], false), vec![10, 10, 10, 20, 20, 20]);
     }
 }
