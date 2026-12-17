@@ -241,21 +241,23 @@ pub fn encode(img: Image, s: Settings) -> Result<Vec<u8>> {
                 drop(a);
                 (c, Some(al))
             } else {
-                let (c, al) = std::thread::scope(|sc| {
-                    let ah = sc.spawn(|| {
-                        avif_mini_encoder::encode_av1_obu_threads(
-                            &[a.as_slice()],
-                            width,
-                            height,
-                            Chroma::Mono,
-                            None,
-                            true,
-                            alpha_q,
-                            Tune::Psnr,
-                            alpha_speed,
-                            1,
-                        )
-                    });
+                let (c, al) = std::thread::scope(|sc| -> Result<(Vec<u8>, Vec<u8>)> {
+                    let ah = std::thread::Builder::new()
+                        .spawn_scoped(sc, || {
+                            avif_mini_encoder::encode_av1_obu_threads(
+                                &[a.as_slice()],
+                                width,
+                                height,
+                                Chroma::Mono,
+                                None,
+                                true,
+                                alpha_q,
+                                Tune::Psnr,
+                                alpha_speed,
+                                1,
+                            )
+                        })
+                        .map_err(|e| Error::Encode(format!("AV1 encoding failed: {e}")))?;
                     let color_planes = [y.as_slice(), u.as_slice(), v.as_slice()];
                     let c = avif_mini_encoder::encode_av1_obu_threads(
                         &color_planes,
@@ -269,10 +271,11 @@ pub fn encode(img: Image, s: Settings) -> Result<Vec<u8>> {
                         speed,
                         threads - 1,
                     );
-                    (c, ah.join().unwrap_or(Err(avif_mini_encoder::Error::AlphaEncoderPanicked)))
-                });
+                    let al = ah.join().unwrap_or(Err(avif_mini_encoder::Error::AlphaEncoderPanicked));
+                    Ok((c.map_err(map_err)?, al.map_err(map_err)?))
+                })?;
                 drop((y, u, v, a));
-                (c.map_err(map_err)?, Some(al.map_err(map_err)?))
+                (c, Some(al))
             }
         }
         None => {

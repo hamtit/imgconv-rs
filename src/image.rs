@@ -125,7 +125,7 @@ pub(crate) fn rgb_to_rgba_vec(rgb: &[u8]) -> Vec<u8> {
 /// Expand gray / gray+alpha samples to RGB / RGBA.
 pub fn expand_gray(src: &[u8], has_alpha: bool) -> Vec<u8> {
     if has_alpha {
-        let mut out = vec![0u8; src.len() * 2];
+        let mut out = vec![0u8; (src.len() / 2) * 4];
         for (p, dst) in src.as_chunks::<2>().0.iter().zip(out.as_chunks_mut::<4>().0) {
             *dst = [p[0], p[0], p[0], p[1]];
         }
@@ -136,5 +136,16 @@ pub fn expand_gray(src: &[u8], has_alpha: bool) -> Vec<u8> {
             *dst = [g, g, g];
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_gray_drops_incomplete_alpha_pair() {
+        assert_eq!(expand_gray(&[10, 200, 30], true), vec![10, 10, 10, 200]);
+        assert_eq!(expand_gray(&[10, 20], false), vec![10, 10, 10, 20, 20, 20]);
     }
 }
