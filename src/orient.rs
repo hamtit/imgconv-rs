@@ -59,37 +59,46 @@ fn flip_v(data: &mut [u8], stride: usize, h: usize) {
     }
 }
 
-fn transpose_blocked<const C: usize>(src: &[u8], w: usize, h: usize, orientation: u8) -> Vec<u8> {
+fn transpose_blocked_dir<const C: usize, const REV_X: bool, const REV_Y: bool>(
+    src: &[u8],
+    w: usize,
+    h: usize,
+) -> Vec<u8> {
     const TILE: usize = 32;
     let nw = h;
     let mut out = vec![0u8; src.len()];
-    macro_rules! run {
-        ($dx:expr, $dy:expr) => {
-            for by in (0..h).step_by(TILE) {
-                let y_end = (by + TILE).min(h);
-                for bx in (0..w).step_by(TILE) {
-                    let x_end = (bx + TILE).min(w);
-                    for y in by..y_end {
-                        let row = &src[y * w * C..(y + 1) * w * C];
-                        for x in bx..x_end {
-                            let dx = $dx(x, y);
-                            let dy = $dy(x, y);
-                            let d = (dy * nw + dx) * C;
-                            out[d..d + C].copy_from_slice(&row[x * C..x * C + C]);
-                        }
+    let src_px = src.as_chunks::<C>().0;
+    let out_px = out.as_chunks_mut::<C>().0;
+    for by in (0..h).step_by(TILE) {
+        let y_end = (by + TILE).min(h);
+        for bx in (0..w).step_by(TILE) {
+            let x_end = (bx + TILE).min(w);
+            for x in bx..x_end {
+                let dy = if REV_X { w - 1 - x } else { x };
+                let out_row = &mut out_px[dy * nw..(dy + 1) * nw];
+                if REV_Y {
+                    for (dst, y) in out_row[h - y_end..h - by].iter_mut().rev().zip(by..y_end) {
+                        *dst = src_px[y * w + x];
+                    }
+                } else {
+                    for (dst, y) in out_row[by..y_end].iter_mut().zip(by..y_end) {
+                        *dst = src_px[y * w + x];
                     }
                 }
             }
-        };
-    }
-    match orientation {
-        5 => run!(|_x, y| y, |x, _y| x),
-        6 => run!(|_x, y| h - 1 - y, |x, _y| x),
-        7 => run!(|_x, y| h - 1 - y, |x, _y| w - 1 - x),
-        8 => run!(|_x, y| y, |x, _y| w - 1 - x),
-        _ => unreachable!(),
+        }
     }
     out
+}
+
+fn transpose_blocked<const C: usize>(src: &[u8], w: usize, h: usize, orientation: u8) -> Vec<u8> {
+    match orientation {
+        5 => transpose_blocked_dir::<C, false, false>(src, w, h),
+        6 => transpose_blocked_dir::<C, false, true>(src, w, h),
+        7 => transpose_blocked_dir::<C, true, true>(src, w, h),
+        8 => transpose_blocked_dir::<C, true, false>(src, w, h),
+        _ => unreachable!(),
+    }
 }
 
 /// Apply an EXIF orientation so the pixels are upright.

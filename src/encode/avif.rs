@@ -4,7 +4,7 @@
 //! 4:2:0 below quality 90 (libvips' rule; sharp itself defaults to 4:4:4),
 //! BT.601 full-range YCbCr with sRGB nclx, no intra block copy.
 
-use avif_mini_encoder::{Chroma, ColorDesc, EncodeJob, Tune};
+use avif_mini_encoder::{Chroma, ColorDesc, Tune};
 
 use crate::error::{Error, Result};
 use crate::image::Image;
@@ -200,56 +200,102 @@ pub fn encode(img: Image, s: Settings) -> Result<Vec<u8>> {
 
     let quality = s.quality.min(100) as usize;
     let speed = 9u32.saturating_sub(s.effort).min(9) as u8;
-    let color_planes = [y.as_slice(), u.as_slice(), v.as_slice()];
-    let color_job = EncodeJob {
-        planes: &color_planes,
-        width,
-        height,
-        chroma: if subsampled { Chroma::Yuv420 } else { Chroma::Yuv444 },
-        color: Some(ColorDesc { primaries: 1, transfer: 13, matrix: 6 }),
-        full_range: true,
-        qindex: qindex(i32::from(TUNE_IQ_QUANTIZER[quality])),
-        tune: Tune::Iq,
-        speed,
-    };
+    let chroma = if subsampled { Chroma::Yuv420 } else { Chroma::Yuv444 };
+    let color_desc = Some(ColorDesc { primaries: 1, transfer: 13, matrix: 6 });
+    let color_q = qindex(i32::from(TUNE_IQ_QUANTIZER[quality]));
     let threads = s.threads.max(1) as usize;
     let map_err = |e: avif_mini_encoder::Error| Error::Encode(format!("AV1 encoding failed: {e}"));
-    let (color, alpha) = match &alpha_plane {
+    let (color, alpha) = match alpha_plane {
         Some(a) => {
-            let alpha_planes = [a.as_slice()];
-            let alpha_job = EncodeJob {
-                planes: &alpha_planes,
-                chroma: Chroma::Mono,
-                color: None,
-                // libheif: tune PSNR with the quantizer taken linearly from quality
-                qindex: qindex(((100 - quality as i32) * 63 + 50) / 100),
-                tune: Tune::Psnr,
-                speed: (speed + 2).min(9),
-                ..color_job
-            };
-            let (c, a) = avif_mini_encoder::encode_av1_pair(color_job, alpha_job, threads);
-            (c.map_err(map_err)?.0, Some(a.map_err(map_err)?.0))
+            // libheif: tune PSNR with the quantizer taken linearly from quality
+            let alpha_q = qindex(((100 - quality as i32) * 63 + 50) / 100);
+            let alpha_speed = (speed + 2).min(9);
+            if threads < 2 {
+                let c = avif_mini_encoder::encode_av1_obu_threads(
+                    &[&y, &u, &v],
+                    width,
+                    height,
+                    chroma,
+                    color_desc,
+                    true,
+                    color_q,
+                    Tune::Iq,
+                    speed,
+                    1,
+                )
+                .map_err(map_err)?;
+                drop((y, u, v));
+                let al = avif_mini_encoder::encode_av1_obu_threads(
+                    &[&a],
+                    width,
+                    height,
+                    Chroma::Mono,
+                    None,
+                    true,
+                    alpha_q,
+                    Tune::Psnr,
+                    alpha_speed,
+                    1,
+                )
+                .map_err(map_err)?;
+                drop(a);
+                (c, Some(al))
+            } else {
+                let (c, al) = std::thread::scope(|sc| {
+                    let ah = sc.spawn(|| {
+                        avif_mini_encoder::encode_av1_obu_threads(
+                            &[a.as_slice()],
+                            width,
+                            height,
+                            Chroma::Mono,
+                            None,
+                            true,
+                            alpha_q,
+                            Tune::Psnr,
+                            alpha_speed,
+                            1,
+                        )
+                    });
+                    let color_planes = [y.as_slice(), u.as_slice(), v.as_slice()];
+                    let c = avif_mini_encoder::encode_av1_obu_threads(
+                        &color_planes,
+                        width,
+                        height,
+                        chroma,
+                        color_desc,
+                        true,
+                        color_q,
+                        Tune::Iq,
+                        speed,
+                        threads - 1,
+                    );
+                    (c, ah.join().unwrap_or(Err(avif_mini_encoder::Error::AlphaEncoderPanicked)))
+                });
+                drop((y, u, v, a));
+                (c.map_err(map_err)?, Some(al.map_err(map_err)?))
+            }
         }
         None => {
-            let c = avif_mini_encoder::encode_av1_threads(
-                color_job.planes,
+            let c = avif_mini_encoder::encode_av1_obu_threads(
+                &[&y, &u, &v],
                 width,
                 height,
-                color_job.chroma,
-                color_job.color,
+                chroma,
+                color_desc,
                 true,
-                color_job.qindex,
+                color_q,
                 Tune::Iq,
                 speed,
                 threads,
-            );
-            (c.map_err(map_err)?.0, None)
+            )
+            .map_err(map_err)?;
+            drop((y, u, v));
+            (c, None)
         }
     };
     if color.is_empty() {
         return Err(Error::Encode("AV1 encoder produced no data".into()));
     }
-    drop((y, u, v, alpha_plane));
     let mut avif = avif_serialize::Aviffy::new();
     avif.set_full_color_range(true)
         .set_matrix_coefficients(avif_serialize::constants::MatrixCoefficients::Bt601)

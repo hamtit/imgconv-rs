@@ -31,6 +31,21 @@ pub fn probe(buf: &[u8]) -> Result<(u32, u32)> {
     Ok(tree_size(&parse(buf)?))
 }
 
+const UNPREMUL_RCP: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut a = 1u64;
+    while a < 255 {
+        t[a as usize] = (255u64 << 24).div_ceil(a) as u32;
+        a += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn unpremul_chan(c: u8, rcp: u64) -> u8 {
+    (((u64::from(c) * rcp + (1 << 23)) >> 24).min(255)) as u8
+}
+
 /// Render a parsed tree at `size` (the intrinsic size when None).
 pub(crate) fn render(tree: &usvg::Tree, size: Option<(u32, u32)>) -> Result<Image> {
     let intrinsic = tree.size();
@@ -42,11 +57,12 @@ pub(crate) fn render(tree: &usvg::Tree, size: Option<(u32, u32)>) -> Result<Imag
     let mut data = pixmap.take();
     // tiny-skia stores premultiplied RGBA.
     for p in data.as_chunks_mut::<4>().0 {
-        let a = u32::from(p[3]);
+        let a = p[3];
         if a > 0 && a < 255 {
-            for c in &mut p[..3] {
-                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
-            }
+            let rcp = u64::from(UNPREMUL_RCP[usize::from(a)]);
+            p[0] = unpremul_chan(p[0], rcp);
+            p[1] = unpremul_chan(p[1], rcp);
+            p[2] = unpremul_chan(p[2], rcp);
         }
     }
     Ok(Image::new(w, h, 4, data))
@@ -57,4 +73,21 @@ pub(crate) fn render(tree: &usvg::Tree, size: Option<(u32, u32)>) -> Result<Imag
 pub fn decode(buf: &[u8], size: Option<(u32, u32)>) -> Result<Image> {
     let tree = parse(buf)?;
     render(&tree, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpremul_lut_matches_exact_division() {
+        for a in 1..255u32 {
+            let rcp = u64::from(UNPREMUL_RCP[a as usize]);
+            for c in 0..=255u32 {
+                let want = ((c * 255 + a / 2) / a).min(255) as u8;
+                let got = unpremul_chan(c as u8, rcp);
+                assert_eq!(got, want, "mismatch at a={a}, c={c}");
+            }
+        }
+    }
 }

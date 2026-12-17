@@ -5,7 +5,7 @@
 use crate::decode::{self, Decoded, gif::GifFrames, shrink_on_load};
 use crate::encode::{avif, jxl, webp};
 use crate::error::{Error, Result};
-use crate::image::{Image, ImageView};
+use crate::image::{Image, ImageView, is_opaque_rgba, rgb_to_rgba_vec, rgba_to_rgb_vec};
 use crate::probe::{self, Format, Info};
 use crate::{color, orient, resize};
 
@@ -169,14 +169,10 @@ fn convert_animated_gif_jxl<B: AsRef<[u8]>>(input: B, info: &Info, opts: &Option
             };
             let cs = frame.delay_ms / 10;
             let dur = if cs <= 1 { 10 } else { cs };
-            if opaque && !rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+            if opaque && !is_opaque_rgba(rgba) {
                 opaque = false;
                 for c in &mut canvases {
-                    let mut rgba_buf = Vec::with_capacity(c.len() / 3 * 4);
-                    for p in c.as_chunks::<3>().0 {
-                        rgba_buf.extend_from_slice(&[p[0], p[1], p[2], 255]);
-                    }
-                    *c = rgba_buf;
+                    *c = rgb_to_rgba_vec(c);
                 }
             }
             let same_as_prev = canvases.last().is_some_and(|prev| {
@@ -196,15 +192,7 @@ fn convert_animated_gif_jxl<B: AsRef<[u8]>>(input: B, info: &Info, opts: &Option
                 }
                 continue;
             }
-            canvases.push(if opaque {
-                let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
-                for p in rgba.as_chunks::<4>().0 {
-                    rgb.extend_from_slice(&p[..3]);
-                }
-                rgb
-            } else {
-                rgba.to_vec()
-            });
+            canvases.push(if opaque { rgba_to_rgb_vec(rgba) } else { rgba.to_vec() });
             delays.push(dur);
         }
         drop(frames);
