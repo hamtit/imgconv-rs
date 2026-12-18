@@ -432,7 +432,7 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "imgconv-rs"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "avif-mini-encoder",
  "avif-serialize",
@@ -554,8 +554,8 @@ dependencies = [
 
 [[package]]
 name = "jxl-mini-encoder"
-version = "0.5.0"
-source = "git+https://github.com/hamtit/jxl-mini-encoder?tag=v0.5.0#ce07549a2e2981558ea86a64d2be049bb5123345"
+version = "0.5.2"
+source = "git+https://github.com/hamtit/jxl-mini-encoder?tag=v0.5.2#77a1bab028ff3587d8ab573af9be1e47770d29df"
 
 [[package]]
 name = "jxl-modular"
